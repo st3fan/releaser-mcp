@@ -1,0 +1,2 @@
+# releaser-mcp
+Releaser MCP
