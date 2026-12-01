@@ -40,7 +40,12 @@ A successful submission returns HTTP 202 and a `Location` header. GET that path 
 The optional development overlay exposes the controller API over public HTTPS. Enable MagicDNS and HTTPS for the tailnet and permit Funnel on the testing node. Set `TS_AUTHKEY` and `TS_HOSTNAME` in the local `.env`. Only the sidecar receives these variables. Its named volume preserves node identity across restarts. [Tailscale Funnel requirements](https://tailscale.com/docs/features/tailscale-funnel)
 
 ```sh
-docker compose -f docker-compose.yaml -f docker-compose.dev.yaml up -d --build
+./scripts/dev.sh
+```
+
+Logs stream in the foreground. Press Ctrl+C to stop the stack. To check the Funnel URL while it runs, use a second terminal.
+
+```sh
 docker compose -f docker-compose.yaml -f docker-compose.dev.yaml exec tailscale tailscale funnel status
 ```
 
