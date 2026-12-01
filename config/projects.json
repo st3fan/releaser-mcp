@@ -1,0 +1,8 @@
+{
+  "demo": {
+    "repository": "https://example.org/team/demo.git",
+    "branch": "main",
+    "registry": "registry.example.org/team",
+    "images": [{"name": "demo", "dockerfile": "Dockerfile", "context": "."}]
+  }
+}

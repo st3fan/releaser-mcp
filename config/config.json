@@ -1,0 +1,5 @@
+{
+  "listen": ":8080",
+  "database": "/data/releases.sqlite",
+  "tokens": {"RELEASE_API_TOKEN": ["demo"]}
+}
