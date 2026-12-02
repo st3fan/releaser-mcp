@@ -54,9 +54,9 @@ Use the same project-scoped bearer token for all calls. New release records cont
 
 ## Connect an MCP client
 
-Choose **Streamable HTTP** in a client that supports custom request headers. Use `http://127.0.0.1:8080/mcp` locally, or append `/mcp` to the HTTPS URL of your Funnel. For Funnel, set `MCP_PUBLIC_HOST` in the controller's local `.env` to the exact public hostname (no scheme or path) and recreate the stack with `./scripts/dev.sh`. This permits the loopback proxy to forward that Host header.
+Choose **Streamable HTTP** in your MCP client. Use `http://127.0.0.1:8080/mcp` locally, or append `/mcp` to the HTTPS URL of your Funnel. For Funnel, set `MCP_PUBLIC_HOST` in the controller's local `.env` to the exact public hostname (no scheme or path) and recreate the stack with `./scripts/dev.sh`. This permits the loopback proxy to forward that Host header.
 
-Configure the client to send `Authorization: Bearer <release-api-token>` on every request, using the same project-scoped token as the REST API. Store the token in the client's secret settings. Connect, discover tools, then try `release.projects` with `{}` to check access.
+Development defaults to anonymous MCP access. With `MCP_BEARER_TOKEN` empty or unset, omit the Authorization header. All six tools operate on registered projects. If Funnel is enabled, anyone who can reach the public endpoint can queue releases. To require authentication, set `MCP_BEARER_TOKEN` in the controller’s local `.env`, recreate the controller, and send `Authorization: Bearer <MCP_BEARER_TOKEN>` on every MCP request. REST uses its separately configured project-scoped tokens. Connect, discover tools, then try `release.projects` with `{}` to check access.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |

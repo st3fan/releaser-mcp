@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -25,23 +28,21 @@ type prepareInput struct {
 	prepareArgs
 }
 
-// The Streamable HTTP transport attaches the current request's headers to each
-// call. Recheck project scope here because tool arguments select the project.
 func addProjectTool[In interface{ projectID() string }](s *service, server *mcp.Server, tool *mcp.Tool, call func(context.Context, In) (any, error)) {
-	mcp.AddTool(server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
-		if req.Extra == nil || !slices.Contains(s.allowedProjects(req.Extra.Header), in.projectID()) {
-			return nil, nil, errors.New("project access denied")
+	mcp.AddTool(server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		if _, ok := s.projects[in.projectID()]; !ok {
+			return nil, nil, errors.New("unknown project")
 		}
 		result, err := call(ctx, in)
 		return nil, result, err
 	})
 }
 
-func (s *service) mcpHandler(publicHost string) http.Handler {
+func (s *service) mcpHandler(publicHost, bearerToken string) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "releaser-mcp", Version: "1"}, nil)
 	mcp.AddTool(server, &mcp.Tool{Name: "release.projects", Description: "List projects accessible to the caller."},
-		func(_ context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-			return nil, map[string]any{"projects": s.allowedProjects(req.Extra.Header)}, nil
+		func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			return nil, map[string]any{"projects": slices.Sorted(maps.Keys(s.projects))}, nil
 		})
 	addProjectTool(s, server, &mcp.Tool{Name: "release.prepare", Description: "Prepare a pinned release for review. By default it awaits confirmation via REST. Explicit confirm=false queues a build, registry push and Git tag push."},
 		func(ctx context.Context, in prepareInput) (any, error) {
@@ -76,5 +77,18 @@ func (s *service) mcpHandler(publicHost string) http.Handler {
 		}
 		local.ServeHTTP(w, r)
 	}))
-	return s.requireToken(protected.ServeHTTP)
+	if bearerToken == "" {
+		return protected
+	}
+	expected := sha256.Sum256([]byte(bearerToken))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		actual := sha256.Sum256([]byte(token))
+		if !ok || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare(expected[:], actual[:]) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "MCP bearer token required", http.StatusUnauthorized)
+			return
+		}
+		protected.ServeHTTP(w, r)
+	})
 }

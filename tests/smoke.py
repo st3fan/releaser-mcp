@@ -34,9 +34,9 @@ def request(url, token=None, payload=None):
 class MCPClient:
     """Minimal Streamable HTTP client for the running Compose fixture."""
 
-    def __init__(self, endpoint, token):
+    def __init__(self, endpoint):
         self.endpoint = endpoint
-        self.headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+        self.headers = {"Content-Type": "application/json",
                         "Accept": "application/json, text/event-stream"}
         self.next_id = 0
         init = self.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -85,7 +85,7 @@ def main(tmp):
     compose = ["docker", "compose", "--env-file", "/dev/null", "-p", name,
                "-f", str(ROOT / "docker-compose.yaml"), "-f", str(tmp / "smoke.yaml")]
     image = None
-    env = dict(os.environ, RELEASE_API_TOKEN=token, RELEASE_CONFIG_DIR=str(tmp / "config"),
+    env = dict(os.environ, MCP_BEARER_TOKEN="", RELEASE_API_TOKEN=token, RELEASE_CONFIG_DIR=str(tmp / "config"),
                RELEASE_AUTH_DIR=str(tmp / "auth"), RELEASE_DOCKER_SOCKET="/var/run/docker.sock")
     try:
         address = run("docker", "port", registry, "5000/tcp")
@@ -198,10 +198,10 @@ def main(tmp):
         assert single["image"] == single["images"][0]["destination"]
         assert single["digest"] == single["images"][0]["digest"]
         assert request(url, token, dict(payload, version="1.2.0"))[0] == 409
-        mcp = MCPClient(base + "/mcp", token)
+        mcp = MCPClient(base + "/mcp")
         names = {tool["name"] for tool in mcp.send("tools/list", {})["tools"]}
         assert names == {"release." + n for n in ("projects", "get", "list", "latest", "prepare", "cancel")}
-        assert mcp.tool("projects")["projects"] == ["demo", "solo"]
+        assert mcp.tool("projects")["projects"] == ["demo", "other", "solo"]
         plan = mcp.tool("prepare", project="solo", ref=commit, version="1.3.0")
         assert plan["status"] == "pending_confirmation" and plan["commit"] == commit
         assert not run("git", "--git-dir", str(tmp / "remote.git"), "tag", "--list", "v1.3.0")

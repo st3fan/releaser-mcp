@@ -18,4 +18,4 @@ Host the controller with Docker Compose. The distribution channel for the contro
 
 ## Configuration and security
 
-Use config.json for global service settings and projects.json for registered repositories and their image build definitions. Authenticate human and agent clients and scope access to registered projects. Keep trusted configuration outside the coding agent's writable environment. Isolate Git release and registry credentials from coding agents and repository-controlled builds. Bind interactive confirmation to the immutable release plan.
+Use config.json for global service settings and projects.json for registered repositories and their image build definitions. REST authenticates callers with project-scoped credentials. MCP exposes registered projects and accepts anonymous clients when MCP_BEARER_TOKEN is empty, the development default. Setting the token requires bearer authentication on every MCP request. Keep trusted configuration outside the coding agent's writable environment. Isolate Git release and registry credentials from coding agents and repository-controlled builds. Bind interactive confirmation to the immutable release plan.

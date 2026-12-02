@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
+
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -15,19 +15,21 @@ type tokenTransport string
 
 func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
-	req.Header.Set("Authorization", "Bearer "+string(t))
+	if t != "" {
+		req.Header.Set("Authorization", "Bearer "+string(t))
+	}
 	return http.DefaultTransport.RoundTrip(req)
 }
 
 func TestMCPClient(t *testing.T) {
-	s := service{scopes: map[[32]byte][]string{sha256.Sum256([]byte("first")): {"demo"}, sha256.Sum256([]byte("second")): {"other"}}}
-	httpServer := httptest.NewServer(s.mcpHandler("proxy.example.invalid"))
-	defer httpServer.Close()
+	s := service{projects: map[string]project{"demo": {}, "other": {}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	for _, tc := range []struct{ token, project, denied string }{{"first", "demo", "other"}, {"second", "other", "demo"}} {
+	for _, token := range []string{"", "configured"} {
+		httpServer := httptest.NewServer(s.mcpHandler("proxy.example.invalid", token))
+		defer httpServer.Close()
 		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
-		session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: httpServer.URL + "/mcp", HTTPClient: &http.Client{Transport: tokenTransport(tc.token)}, DisableStandaloneSSE: true}, nil)
+		session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: httpServer.URL + "/mcp", HTTPClient: &http.Client{Transport: tokenTransport(token)}, DisableStandaloneSSE: true}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -40,20 +42,23 @@ func TestMCPClient(t *testing.T) {
 			t.Fatalf("projects: %v, %v", projects, err)
 		}
 		got := projects.StructuredContent.(map[string]any)["projects"].([]any)
-		if len(got) != 1 || got[0] != tc.project {
+		if len(got) != 2 || got[0] != "demo" || got[1] != "other" {
 			t.Fatalf("unexpected projects: %v", got)
 		}
-		denied, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "release.list", Arguments: map[string]any{"project": tc.denied}})
+		denied, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "release.list", Arguments: map[string]any{"project": "unregistered"}})
 		if err != nil || !denied.IsError {
 			t.Fatalf("scope: %v, %v", denied, err)
 		}
 		session.Close()
 	}
+	httpServer := httptest.NewServer(s.mcpHandler("proxy.example.invalid", "first"))
+	defer httpServer.Close()
 	for _, tc := range []struct {
 		host, origin, token string
 		status              int
 	}{
 		{"proxy.example.invalid", "", "", 401},
+		{"proxy.example.invalid", "", "wrong", 401},
 		{"proxy.example.invalid", "https://unrelated.example", "first", 403},
 		{"unrelated.example", "", "first", 403},
 		{"proxy.example.invalid", "", "first", 405}, // authenticated stateless GET reaches the SDK

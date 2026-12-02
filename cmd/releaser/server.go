@@ -291,7 +291,7 @@ func main() {
 	mux.HandleFunc("GET /projects/{project}/releases/latest", s.requireToken(s.latest))
 	mux.HandleFunc("POST /projects/{project}/releases/{id}/confirm", s.requireToken(s.confirm))
 	mux.HandleFunc("POST /projects/{project}/releases/{id}/cancel", s.requireToken(s.cancel))
-	mux.Handle("/mcp", s.mcpHandler(os.Getenv("MCP_PUBLIC_HOST")))
+	mux.Handle("/mcp", s.mcpHandler(os.Getenv("MCP_PUBLIC_HOST"), os.Getenv("MCP_BEARER_TOKEN")))
 	srv := http.Server{Addr: cfg.Listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute}
 	log.Fatal(srv.ListenAndServe())
 }
