@@ -1,0 +1,45 @@
+{{define "header"}}<header><span class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7Zm0 10 9-5m-9 5L3 7m9 5v10"/></svg>Release Controller</span>
+<small>releaser-mcp</small></header>{{end}}
+{{define "review"}}<article class="card" data-project="{{.Project}}" data-id="{{.ID}}" data-status="{{.Status}}" {{if and .Web (active .Status)}}hx-get="{{.URL}}?status={{.Status}}" hx-trigger="every 3s" hx-swap="outerHTML"{{end}}>
+{{template "header"}}
+<p class="label">{{if eq .Status "pending_confirmation"}}Prepare release{{else}}Release · {{state .Status}}{{end}}</p>
+<h1>{{.Project}} <span>{{.Tag}}</span></h1>
+<dl><div>
+<dt>Repository</dt>
+<dd>{{.Repository}}</dd></div><div>
+<dt>Branch</dt>
+<dd><code>{{.Branch}}</code></dd></div><div>
+<dt>Source commit</dt>
+<dd><code title="{{.Commit}}">{{short .Commit}}</code></dd></div><div>
+<dt>Git tag</dt>
+<dd><code>{{.Tag}}</code></dd></div></dl>
+<section class="change">
+<small>Version change</small><strong>{{if .PreviousTag}}<span>{{.PreviousTag}} → </span>{{end}}{{.Tag}}</strong></section>
+<section class="group">
+<h2>Docker images <small>{{len .Images}} {{if eq (len .Images) 1}}image{{else}}images{{end}}</small></h2>
+{{range .Images}}<div class="image">
+<h3><svg class="cube" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7Zm0 10 9-5m-9 5L3 7m9 5v10"/></svg> {{imageName .Destination}} <small>{{$.Version}}</small></h3><p>{{.Destination}}</p>
+<small>{{.Dockerfile}} · Context: {{.Context}}</small>{{if .Digest}}<p><code>{{.Digest}}</code></p>{{end}}{{if .BuildMillis}}<small>Build {{.BuildMillis}} ms</small>{{end}} {{if .PublishMillis}}<small>Publish {{.PublishMillis}} ms</small>{{end}}</div>{{end}}</section>
+<details open class="group">
+<summary>Execution plan</summary>
+<ol>
+<li>Check out commit <code>{{short .Commit}}</code></li>
+<li>Create local tag <code>{{.Tag}}</code></li>
+<li>Build {{len .Images}} Docker {{if eq (len .Images) 1}}image{{else}}images{{end}}</li>
+<li>Push images{{with .Registry}} to <code>{{.}}</code>{{end}}</li>
+<li>Publish Git tag to remote</li></ol></details>
+{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
+{{if eq .Status "pending_confirmation"}}<footer>
+<small>Starting this release publishes its images and Git tag.</small>
+<form method="post" class="actions">
+<button type="submit" data-action="cancel" formaction="{{.URL}}/cancel">Cancel</button>
+<button class="primary" type="submit" data-action="confirm" formaction="{{.URL}}/confirm">▷ &nbsp; Start release</button></form></footer>{{else if eq .Status "queued"}}<form method="post">
+<button data-action="cancel" formaction="{{.URL}}/cancel">Cancel queued release</button></form>{{end}}</article>{{end}}
+{{define "page"}}<!doctype html><html lang="en">
+<head><meta charset="utf-8"><meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false}'><meta name="viewport" content="width=device-width,initial-scale=1"><title>Release Controller</title>
+<link rel="stylesheet" href="/ui/review.css"><script defer src="/ui/htmx.min.js"></script></head>
+<body>
+<main>{{if .Review}}{{template "review" .Review}}<nav><a href="/">Projects and history</a></nav>{{else}}<article class="card">{{template "header"}}{{range .Projects}}<section>
+<h2>{{.ID}}</h2>
+<form action="/ui/{{.ID}}/prepare" method="post" class="prepare"><label>Version <input required name="version" placeholder="1.0.0"></label><label>Source ref <input required name="ref" value="HEAD"></label>
+<button class="primary">Prepare release</button></form>{{with .Latest}}<p>Latest successful release · <a href="/ui/{{.Project}}/{{.ID}}">{{.Tag}}</a></p>{{end}}<h3>Release history</h3>{{range .History}}<p><a href="/ui/{{.Project}}/{{.ID}}">{{.Tag}}</a> · {{state .Status}}</p>{{else}}<small>No releases yet.</small>{{end}}</section>{{end}}</article>{{end}}</main></body></html>{{end}}

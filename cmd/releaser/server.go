@@ -33,9 +33,10 @@ type releaseImage struct {
 }
 
 type release struct {
-	Images []releaseImage `json:"images,omitempty"`
-	Ref    string         `json:"ref,omitempty"`
-	Branch string         `json:"branch,omitempty"`
+	PreviousTag string         `json:"previous_tag,omitempty"`
+	Images      []releaseImage `json:"images,omitempty"`
+	Ref         string         `json:"ref,omitempty"`
+	Branch      string         `json:"branch,omitempty"`
 
 	ID       string     `json:"id"`
 	Project  string     `json:"project"`
@@ -181,6 +182,10 @@ func (s *service) prepareRelease(ctx context.Context, id string, req prepareArgs
 		}
 		return nil, &operationError{status, err.Error()}
 	}
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT json_extract(result,'$.tag') FROM releases WHERE project=? AND status='completed' ORDER BY julianday(json_extract(result,'$.finished_at')) DESC,rowid DESC LIMIT 1),'')`, id).Scan(&job.PreviousTag)
+	if err != nil {
+		return nil, storageError
+	}
 	data, _ := json.Marshal(job)
 	plan, _ := json.Marshal(p)
 	result, err := s.db.ExecContext(ctx, "INSERT INTO releases(id,project,version,result,plan,status) VALUES(?,?,?,?,?,?) ON CONFLICT(project,version) DO NOTHING", job.ID, id, req.Version, data, plan, job.Status)
@@ -298,6 +303,7 @@ func main() {
 	}
 	go func() { log.Fatal(s.work()) }()
 	mux := http.NewServeMux()
+	s.webRoutes(mux)
 	mux.HandleFunc("POST /projects/{project}/releases", s.requireToken(s.prepare))
 	mux.HandleFunc("GET /projects/{project}/releases/{id}", s.requireToken(s.get))
 	mux.HandleFunc("GET /projects", s.requireToken(s.listProjects))

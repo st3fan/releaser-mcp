@@ -30,18 +30,31 @@ type prepareInput struct {
 }
 
 func addProjectTool[In interface{ projectID() string }](s *service, server *mcp.Server, tool *mcp.Tool, call func(context.Context, In) (any, error)) {
+	review := slices.Contains([]string{"release.prepare", "release.get", "release.confirm", "release.cancel"}, tool.Name)
+	if review {
+		tool.Meta = mcp.Meta{"ui": map[string]any{"resourceUri": reviewURI}, "ui/resourceUri": reviewURI}
+	}
 	mcp.AddTool(server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		log.Printf("mcp tool=%q", tool.Name)
 		if _, ok := s.projects[in.projectID()]; !ok {
 			return nil, nil, errors.New("unknown project")
 		}
 		result, err := call(ctx, in)
+		if err == nil && review {
+			rendered, renderErr := s.reviewResult(ctx, result)
+			if renderErr == nil {
+				return rendered, result, nil
+			}
+			// A rendering failure must not turn an accepted confirmation into a failed tool call.
+			log.Printf("could not render release review for %q: %v", tool.Name, renderErr)
+		}
 		return nil, result, err
 	})
 }
 
 func (s *service) mcpHandler(publicHost, bearerToken string) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "releaser-mcp", Version: "1"}, nil)
+	registerReview(server)
 	mcp.AddTool(server, &mcp.Tool{Name: "release.projects", Description: "List projects accessible to the caller."},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			log.Printf("mcp tool=%q", "release.projects")
