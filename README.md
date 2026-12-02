@@ -1,9 +1,9 @@
 # releaser-mcp
 Releaser MCP
 
-## Run the single-image controller
+## Run the release controller
 
-The controller accepts an explicit unattended release via REST, builds one image from a pinned commit, pushes it, verifies the registry digest, then pushes and verifies the Git tag. A SQLite volume stores queued jobs and results. One worker executes releases in submission order.
+The REST API prepares a release from an exact Git commit. Confirmation queues the stored plan. A single worker builds every configured image, publishes and verifies each digest, then pushes the Git tag. SQLite stores plans, results and per-image timings. Set `build_concurrency` in config.json to limit simultaneous image builds within a release (default 1).
 
 From the repository root:
 
@@ -24,16 +24,33 @@ Run on a trusted release host with a dedicated Docker daemon. Socket access gran
 docker compose up -d --build
 ```
 
-With `RELEASE_API_TOKEN` exported locally, submit a release to the default loopback endpoint:
+With `RELEASE_API_TOKEN` exported locally, prepare a release at the default loopback endpoint:
 
 ```sh
 curl --fail-with-body http://127.0.0.1:8080/projects/demo/releases \
   -H "Authorization: Bearer $RELEASE_API_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"ref":"HEAD","version":"1.0.0","confirm":false}'
+  -d '{"ref":"HEAD","version":"1.0.0"}'
 ```
 
-A successful submission returns HTTP 202 and a `Location` header. GET that path using the same bearer token for status, commit, timestamps, image digest and failure stage. A duplicate project/version returns 409. HEAD resolves against the configured remote branch. A full commit SHA is also accepted. Use semantic versions that fit Docker tag syntax. Queued jobs resume after restart. Interrupted publication requires inspecting the remote registry and Git tag before recovery.
+The default response is HTTP 201 with status `pending_confirmation` and a `Location` header. Review the pinned commit, version, tag and each image’s build context, Dockerfile and destination. To execute that exact plan, POST to its confirmation endpoint using the ID from the response:
+
+```sh
+curl --fail-with-body -X POST -H "Authorization: Bearer $RELEASE_API_TOKEN" \
+  "http://127.0.0.1:8080/projects/demo/releases/$RELEASE_ID/confirm"
+```
+
+Confirmation returns HTTP 202. To queue directly, set `"confirm": false` in the original request. A project/version pair is reserved when created, including after cancellation. Duplicate requests and invalid state transitions return 409. HEAD resolves against the configured remote branch. A full commit SHA is also accepted.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| GET | `/projects` | Project IDs accessible with the caller’s token |
+| GET | `/projects/{project}/releases` | Release history, newest request first |
+| GET | `/projects/{project}/releases/latest` | Most recently completed successful release, or 404 |
+| GET | `/projects/{project}/releases/{id}` | Plan, state, timestamps and per-image results |
+| POST | `/projects/{project}/releases/{id}/cancel` | Cancel a pending or queued release |
+
+Use the same project-scoped bearer token for all calls. New release records contain an `images` array. Single-image releases retain the top-level `image` and `digest` fields. Historical records retain their original format. Pending plans survive restarts and queued jobs resume. Interrupted publication requires inspecting the remote registry and Git tag before recovery.
 
 ## Test via Tailscale Funnel
 
@@ -53,4 +70,4 @@ Use the HTTPS URL printed by the status command with the same REST paths and bea
 
 ## Disposable smoke test
 
-On Linux with Python 3, Git, Docker and Compose, run `python3 tests/smoke.py`. It starts a temporary loopback registry and bare Git repository, exercises an unattended release, checks its published contents, and verifies persistence after restarting the controller. It uses generated test credentials and runs independently of the development Funnel.
+On Linux with Python 3, Git, Docker and Compose, run `python3 tests/smoke.py`. It starts a temporary loopback registry and bare Git repository, confirms a two-image release after the branch advances, checks both digests, and verifies that a subsequent build failure publishes nothing. It also exercises cancellation, authorization, history and restart persistence. It uses generated test credentials and runs independently of the development Funnel.

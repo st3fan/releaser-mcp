@@ -1,5 +1,6 @@
 {
   "listen": ":8080",
   "database": "/data/releases.sqlite",
+  "build_concurrency": 1,
   "tokens": {"RELEASE_API_TOKEN": ["demo"]}
 }
