@@ -139,9 +139,12 @@ func (s *service) prepareRelease(ctx context.Context, id string, req prepareArgs
 		return nil, &operationError{400, "expected ref (HEAD or full commit), Docker-compatible semantic version"}
 	}
 	p := s.projects[id]
+	if err := p.checkGitHubPAT(); err != nil {
+		return nil, &operationError{503, err.Error()}
+	}
 	commit := req.Ref
 	if commit == "HEAD" {
-		out, err := git("", "ls-remote", "--exit-code", "--heads", p.Repository, "refs/heads/"+p.Branch)
+		out, err := p.remoteGit("", "ls-remote", "--exit-code", "--heads", p.Repository, "refs/heads/"+p.Branch)
 		fields := strings.Fields(out)
 		if err != nil || len(fields) != 2 || !sha.MatchString(fields[0]) {
 			return nil, &operationError{502, "could not resolve configured branch"}
@@ -154,7 +157,7 @@ func (s *service) prepareRelease(ctx context.Context, id string, req prepareArgs
 			return nil, &operationError{503, "could not allocate workspace"}
 		}
 		defer os.RemoveAll(dir)
-		if err := fetchCommit(dir, p.Repository, commit); err != nil {
+		if err := p.fetchCommit(dir, commit); err != nil {
 			return nil, &operationError{422, err.Error()}
 		}
 	}
@@ -227,6 +230,10 @@ func (s *service) work() error {
 		// Jobs queued by the original single-image controller have no image array.
 		if len(job.Images) == 0 {
 			job.planImages(p)
+		}
+		// Resolve credentials from the current trusted configuration, bound to the stored repository.
+		if current, ok := s.projects[job.Project]; ok && current.Repository == p.Repository && current.GitHubPAT != nil {
+			p.GitHubPAT = current.GitHubPAT
 		}
 		err = s.execute(&job, p)
 		end := time.Now().UTC()

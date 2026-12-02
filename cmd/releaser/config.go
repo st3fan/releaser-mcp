@@ -26,7 +26,15 @@ type imageSpec struct {
 	Context    string
 	BuildArgs  map[string]string `json:"build_args,omitempty"`
 }
+
+// Keep the selected tag backend in SQLite plans, but never serialize its credential.
+type githubPAT string
+
+func (githubPAT) MarshalJSON() ([]byte, error) { return []byte(`""`), nil }
+
 type project struct {
+	GitHubPAT *githubPAT `json:"github_pat,omitempty"`
+
 	Repository string
 	Branch     string
 	Registry   string
@@ -69,6 +77,11 @@ func load(dir string) (config, map[string]project, error) {
 	for id, p := range projects {
 		if !projectID.MatchString(id) || p.Repository == "" || strings.HasPrefix(p.Repository, "-") || p.Branch == "" || len(p.Images) == 0 {
 			return cfg, nil, fmt.Errorf("configure a repository, branch and at least one image for project %q", id)
+		}
+		if p.GitHubPAT != nil {
+			if _, _, err := githubRepository(p.Repository); err != nil {
+				return cfg, nil, fmt.Errorf("project %q: %w", id, err)
+			}
 		}
 		if _, err := git("", "check-ref-format", "refs/heads/"+p.Branch); err != nil {
 			return cfg, nil, fmt.Errorf("invalid branch for %q", id)

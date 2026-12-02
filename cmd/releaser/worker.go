@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"golang.org/x/sync/errgroup"
 	"io"
 	"net/http"
 	"os"
@@ -19,6 +18,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	"github.com/google/go-github/v93/github"
+	"golang.org/x/sync/errgroup"
 )
 
 func command(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
@@ -57,7 +58,10 @@ func (s *service) execute(job *release, p project) error {
 		return errors.New("could not allocate workspace")
 	}
 	defer os.RemoveAll(dir)
-	if err := fetchCommit(dir, p.Repository, job.Commit); err != nil {
+	if err := p.checkGitHubPAT(); err != nil {
+		return err
+	}
+	if err := p.fetchCommit(dir, job.Commit); err != nil {
 		return err
 	}
 	tagRef := "refs/tags/" + job.Tag
@@ -107,6 +111,15 @@ func (s *service) execute(job *release, p project) error {
 			return fmt.Errorf("%s: %w", img.Destination, err)
 		}
 	}
+	if p.GitHubPAT != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		client, err := github.NewClient(github.WithAuthToken(string(*p.GitHubPAT)))
+		if err != nil {
+			return errors.New("could not initialize GitHub client")
+		}
+		return publishGitHubTag(ctx, client, p.Repository, job.Tag, job.Commit)
+	}
 	if _, err = git(dir, "push", "--porcelain", p.Repository, tagRef+":"+tagRef); err != nil {
 		return errors.New("image published but Git tag push failed")
 	}
@@ -118,11 +131,11 @@ func (s *service) execute(job *release, p project) error {
 	return nil
 }
 
-func fetchCommit(dir, repository, commit string) error {
+func (p project) fetchCommit(dir, commit string) error {
 	if _, err := git(dir, "init", "--bare", "--quiet"); err != nil {
 		return errors.New("could not initialize workspace")
 	}
-	if _, err := git(dir, "fetch", "--quiet", "--no-tags", "--depth=1", repository, commit); err != nil {
+	if _, err := p.remoteGit(dir, "fetch", "--quiet", "--no-tags", "--depth=1", p.Repository, commit); err != nil {
 		return errors.New("could not fetch commit")
 	}
 	fetched, err := git(dir, "rev-parse", "FETCH_HEAD^{commit}")
@@ -135,7 +148,7 @@ func fetchCommit(dir, repository, commit string) error {
 var errConflict = errors.New("release conflict")
 
 func (s *service) checkDestinations(job *release, p project) error {
-	out, err := git("", "ls-remote", "--refs", p.Repository, "refs/tags/"+job.Tag)
+	out, err := p.remoteGit("", "ls-remote", "--refs", p.Repository, "refs/tags/"+job.Tag)
 	if err != nil {
 		return errors.New("could not check Git tag")
 	}
