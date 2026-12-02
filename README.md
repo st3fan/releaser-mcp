@@ -78,7 +78,7 @@ The optional development overlay exposes the controller API over public HTTPS. E
 ./scripts/dev.sh
 ```
 
-Logs stream in the foreground. To follow release errors separately, run `docker compose logs -f controller`. A failed release logs its ID, project, tag and pinned commit. The preceding remote error identifies the Git, GitHub API or registry operation and its diagnostic. GitHub API errors include the request ID when available. Press Ctrl+C to stop the stack. To check the Funnel URL while it runs, use a second terminal.
+Logs stream in the foreground. To follow controller activity separately, run `docker compose logs -f controller`. Look for `controller starting` after a rebuild. Ask Releaser to list projects to see `tool="release.projects"` without starting a release. A failed release logs its ID, project, tag and pinned commit. The preceding remote error identifies the Git, GitHub API or registry operation and its diagnostic. GitHub API errors include the request ID when available. Press Ctrl+C to stop the stack. To check the Funnel URL while it runs, use a second terminal.
 
 ```sh
 docker compose -f docker-compose.yaml -f docker-compose.dev.yaml exec tailscale tailscale funnel status

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
+	"log"
 	"maps"
 	"net/http"
 	"slices"
@@ -30,6 +31,7 @@ type prepareInput struct {
 
 func addProjectTool[In interface{ projectID() string }](s *service, server *mcp.Server, tool *mcp.Tool, call func(context.Context, In) (any, error)) {
 	mcp.AddTool(server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		log.Printf("mcp tool=%q", tool.Name)
 		if _, ok := s.projects[in.projectID()]; !ok {
 			return nil, nil, errors.New("unknown project")
 		}
@@ -42,6 +44,7 @@ func (s *service) mcpHandler(publicHost, bearerToken string) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "releaser-mcp", Version: "1"}, nil)
 	mcp.AddTool(server, &mcp.Tool{Name: "release.projects", Description: "List projects accessible to the caller."},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			log.Printf("mcp tool=%q", "release.projects")
 			return nil, map[string]any{"projects": slices.Sorted(maps.Keys(s.projects))}, nil
 		})
 	addProjectTool(s, server, &mcp.Tool{Name: "release.prepare", Description: "Prepare a pinned release for review. By default it awaits explicit approval and release.confirm. Explicit confirm=false queues a build, registry push and Git tag push."},

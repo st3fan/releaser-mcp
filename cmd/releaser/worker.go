@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -98,6 +99,7 @@ func (s *service) execute(job *release, p project) error {
 	for i := range job.Images {
 		img := &job.Images[i]
 		start := time.Now()
+		log.Printf("release publishing image id=%q image=%q", job.ID, img.Destination)
 		digest, err := s.publishImage(dir, img.Destination)
 		elapsed := time.Since(start).Milliseconds()
 		img.PublishMillis = &elapsed
@@ -113,6 +115,7 @@ func (s *service) execute(job *release, p project) error {
 		}
 	}
 	if p.GitHubPAT != nil {
+		log.Printf("release publishing tag id=%q tag=%q via=github-api", job.ID, job.Tag)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		client, err := github.NewClient(github.WithAuthToken(string(*p.GitHubPAT)))
@@ -121,6 +124,7 @@ func (s *service) execute(job *release, p project) error {
 		}
 		return p.publishGitHubTag(ctx, client, job.Tag, job.Commit)
 	}
+	log.Printf("release publishing tag id=%q tag=%q via=git-push", job.ID, job.Tag)
 	if _, err = p.remoteGit(dir, "push", "--porcelain", p.Repository, tagRef+":"+tagRef); err != nil {
 		return errors.New("image published but Git tag push failed")
 	}

@@ -231,6 +231,9 @@ def main(tmp):
             assert sorted(p.name for p in (tmp / "contents").iterdir()) == ["Dockerfile", "marker", "worker"]
         finally:
             run("docker", "rm", cid)
+        logs = run(*compose, "logs", "--no-color", "controller", env=env)
+        for marker in ("controller starting", 'route="/mcp"', 'tool="release.projects"', "release building", "via=git-push", "release completed"):
+            assert marker in logs, f"missing controller log: {marker}"
         run(*compose, "restart", "controller", env=env)
         for _ in range(100):
             try:

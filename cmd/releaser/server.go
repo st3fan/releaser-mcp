@@ -127,6 +127,7 @@ func (s *service) prepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Location", fmt.Sprintf("/projects/%s/releases/%s", id, job.ID))
+	log.Printf("release prepared id=%q project=%q tag=%q status=%q", job.ID, job.Project, job.Tag, job.Status)
 	if job.Status == "queued" {
 		respond(w, 202, job)
 		return
@@ -190,6 +191,7 @@ func (s *service) prepareRelease(ctx context.Context, id string, req prepareArgs
 	if n == 0 {
 		return nil, &operationError{409, "release version already exists"}
 	}
+	log.Printf("release prepared id=%q project=%q tag=%q status=%q", job.ID, job.Project, job.Tag, job.Status)
 	if job.Status == "queued" {
 		s.notifyWorker()
 	}
@@ -235,6 +237,7 @@ func (s *service) work() error {
 		if current, ok := s.projects[job.Project]; ok && current.Repository == p.Repository && current.GitHubPAT != nil {
 			p.GitHubPAT = current.GitHubPAT
 		}
+		log.Printf("release building id=%q project=%q tag=%q commit=%q", job.ID, job.Project, job.Tag, job.Commit)
 		err = s.execute(&job, p)
 		end := time.Now().UTC()
 		job.Finished = &end
@@ -246,6 +249,9 @@ func (s *service) work() error {
 		}
 		if err = s.save(job); err != nil {
 			return err
+		}
+		if job.Status == "completed" {
+			log.Printf("release completed id=%q project=%q tag=%q", job.ID, job.Project, job.Tag)
 		}
 	}
 }
@@ -300,6 +306,11 @@ func main() {
 	mux.HandleFunc("POST /projects/{project}/releases/{id}/confirm", s.requireToken(s.confirm))
 	mux.HandleFunc("POST /projects/{project}/releases/{id}/cancel", s.requireToken(s.cancel))
 	mux.Handle("/mcp", s.mcpHandler(os.Getenv("MCP_PUBLIC_HOST"), os.Getenv("MCP_BEARER_TOKEN")))
-	srv := http.Server{Addr: cfg.Listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute}
+	srv := http.Server{Addr: cfg.Listen, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, pattern := mux.Handler(r)
+		log.Printf("http request method=%q route=%q", r.Method, pattern)
+		mux.ServeHTTP(w, r)
+	}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute}
+	log.Printf("controller starting listen=%q projects=%d", cfg.Listen, len(projects))
 	log.Fatal(srv.ListenAndServe())
 }
