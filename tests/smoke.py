@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,6 +141,24 @@ def main(tmp):
         base = url.split("/projects/")[0]
         assert request(base + "/projects", token) == (200, ["demo", "solo"])
         assert request(url + "/latest", token)[0] == 404
+        web_headers = {"Authorization": "Basic " + base64.b64encode(("operator:" + token).encode()).decode()}
+        def web(path, form=None, headers=None):
+            data = None if form is None else urlencode(form).encode()
+            return urlopen(Request(base + path, data=data, headers=web_headers | (headers or {})), timeout=15)
+        with web("/") as response:
+            home = response.read().decode()
+            assert "/ui/demo/prepare" in home and "/ui/other/prepare" not in home
+        with web("/ui/demo/prepare", dict(version="0.8.0", ref="HEAD")) as response:
+            card = response.read().decode()
+            assert commit[:7] in card and "Start release" in card and "Docker images" in card
+            plan_path = response.url[len(base):]
+        try:
+            web(plan_path+"/confirm", {}, {"Origin":"https://other.example"})
+            raise AssertionError("cross-origin confirmation accepted")
+        except HTTPError as exc:
+            assert exc.code == 403
+        with web(plan_path+"/cancel", {}) as response:
+            assert "cancelled" in response.read().decode()
         code, discarded = request(url, token, dict(payload, version="0.9.0"))
         assert code == 201, (code, discarded)
         discarded_url = url + "/" + discarded["id"]
@@ -156,7 +175,8 @@ def main(tmp):
         run("git", "-C", str(source), "-c", "user.name=Smoke", "-c", "user.email=test@example.invalid",
             "commit", "-qam", "Advance branch")
         run("git", "-C", str(source), "push", str(tmp / "remote.git"), "main")
-        assert request(status_url + "/confirm", token, {})[0] == 202
+        with web("/ui/demo/" + job["id"] + "/confirm", {}) as response:
+            assert response.status == 200
         job = wait_for_job(status_url, token)
         assert job["status"] == "completed", job
         for img in job["images"]:
@@ -199,13 +219,19 @@ def main(tmp):
         assert single["digest"] == single["images"][0]["digest"]
         assert request(url, token, dict(payload, version="1.2.0"))[0] == 409
         mcp = MCPClient(base + "/mcp")
-        names = {tool["name"] for tool in mcp.send("tools/list", {})["tools"]}
+        tools = mcp.send("tools/list", {})["tools"]
+        names = {tool["name"] for tool in tools}
+        uri = next(tool for tool in tools if tool["name"] == "release.prepare")["_meta"]["ui"]["resourceUri"]
+        resource = mcp.send("resources/read", {"uri":uri})["contents"][0]
+        assert resource["mimeType"] == "text/html;profile=mcp-app" and "Loading release" in resource["text"]
         assert names == {"release." + n for n in ("projects", "get", "list", "latest", "prepare", "confirm", "cancel")}
         assert mcp.tool("projects")["projects"] == ["demo", "other", "solo"]
         plan = mcp.tool("prepare", project="solo", ref=commit, version="1.3.0")
         assert plan["status"] == "pending_confirmation" and plan["commit"] == commit
         assert not run("git", "--git-dir", str(tmp / "remote.git"), "tag", "--list", "v1.3.0")
-        assert mcp.tool("get", project="solo", id=plan["id"]) == plan
+        review_result = mcp.send("tools/call", {"name":"release.get", "arguments":{"project":"solo","id":plan["id"]}})
+        assert review_result["structuredContent"] == plan
+        assert plan["id"] in review_result["_meta"]["reviewHtml"] and "Start release" in review_result["_meta"]["reviewHtml"]
         assert mcp.tool("cancel", project="solo", id=plan["id"])["status"] == "cancelled"
         review = mcp.tool("prepare", project="solo", ref=commit, version="1.3.1")
         approved = mcp.tool("confirm", project="solo", id=review["id"])

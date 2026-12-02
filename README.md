@@ -70,6 +70,14 @@ Development defaults to anonymous MCP access. With `MCP_BEARER_TOKEN` empty or u
 
 For example, call `release.prepare` with `{"project":"demo","ref":"HEAD","version":"1.0.0"}` and an unused version. This reserves the version and returns a plan awaiting confirmation. In the same chat, say “I confirm that release.” The client can call `release.confirm` with the project and the ID already returned by `release.prepare`. Use `release.get` to follow its progress, or `release.cancel` to cancel a pending plan. Explicitly setting `confirm` to `false` requests immediate unattended publication.
 
+## Review a release
+
+In an MCP Apps host, ask Releaser to prepare a release. Review the pinned commit, version change, and image destinations on the card. **Start release** queues that plan. **Cancel** cancels it. The card refreshes during publication and displays the image digests or failure when the worker finishes. Clients that present text can still confirm by release ID.
+
+For the standalone interface, open `/` on the controller (locally, `http://127.0.0.1:8080/` with the default port). In the browser sign-in prompt, enter `operator` as the username and your project-scoped REST API token as the password. The home page lists your projects and their release history. Enter a version and choose **Prepare release** to open the same review card. In either interface the previous version comes from the project's latest successful release at preparation time.
+
+The Go binary embeds the widget, HTMX, and styles. After editing the widget source or changing frontend dependencies, rebuild the checked-in assets with `cd ui && npm ci && npm run build`.
+
 ## Test via Tailscale Funnel
 
 The optional development overlay exposes the controller API over public HTTPS. Enable MagicDNS and HTTPS for the tailnet and permit Funnel on the testing node. Set `TS_AUTHKEY` and `TS_HOSTNAME` in the local `.env`. Only the sidecar receives these variables. Its named volume preserves node identity across restarts. [Tailscale Funnel requirements](https://tailscale.com/docs/features/tailscale-funnel)
