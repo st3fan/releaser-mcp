@@ -1,0 +1,18 @@
+services:
+  controller:
+    build: .
+    environment:
+      RELEASE_API_TOKEN: ${RELEASE_API_TOKEN:?set RELEASE_API_TOKEN in .env}
+      REGISTRY_URL: ${REGISTRY_URL:-}
+      REGISTRY_USERNAME: ${REGISTRY_USERNAME:-}
+      REGISTRY_PASSWORD: ${REGISTRY_PASSWORD:-}
+      HOME: /auth
+    volumes:
+      - ${RELEASE_CONFIG_DIR:-./local/config}:/config:ro
+      - ${RELEASE_AUTH_DIR:-./local/auth}:/auth:ro
+      - ${RELEASE_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+      - release-data:/data
+    ports:
+      - "127.0.0.1:${RELEASE_PORT:-8080}:8080"
+volumes:
+  release-data:

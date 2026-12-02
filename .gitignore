@@ -32,3 +32,8 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Operator configuration and credentials
+.env.*
+!.env.example
+/local/
