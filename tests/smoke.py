@@ -1,4 +1,4 @@
-"""Run the single-image release on a Linux host with Git, Docker and Compose."""
+"""Run the confirmed multi-image release on a Linux host with Git, Docker and Compose."""
 import base64
 import json
 import os
@@ -28,7 +28,16 @@ def request(url, token=None, payload=None):
         with urlopen(Request(url, data=data, headers=headers), timeout=5) as res:
             return res.status, json.load(res)
     except HTTPError as exc:
-        return exc.code, None
+        return exc.code, exc.read().decode()
+
+
+def wait_for_job(url, token):
+    for _ in range(240):
+        _, job = request(url, token)
+        if job["status"] in ("completed", "failed", "interrupted"):
+            return job
+        time.sleep(0.5)
+    raise AssertionError("release did not finish")
 
 
 def main(tmp):
@@ -57,6 +66,9 @@ def main(tmp):
         source = tmp / "src"
         run("git", "init", "-q", "-b", "main", str(source))
         (source / "Dockerfile").write_text('FROM scratch\nCOPY . /src/\nCMD ["/unused"]\n')
+        (source / "worker").mkdir()
+        (source / "worker/Dockerfile").write_text('FROM scratch\nCOPY payload /worker\nCMD ["/unused"]\n')
+        (source / "worker/payload").write_text("worker fixture")
         (source / "marker").write_text("release fixture\n")
         run("git", "-C", str(source), "add", ".")
         run("git", "-C", str(source), "-c", "user.name=Smoke", "-c", "user.email=test@example.invalid",
@@ -65,11 +77,13 @@ def main(tmp):
         commit = run("git", "-C", str(source), "rev-parse", "HEAD")
         (tmp / "auth/.gitconfig").write_text("[safe]\n\tdirectory = /fixture.git\n")
         cfg = {"listen": f"127.0.0.1:{port}", "database": "/data/releases.sqlite",
-               "tokens": {"RELEASE_API_TOKEN": ["demo"]}}
+               "build_concurrency": 2, "tokens": {"RELEASE_API_TOKEN": ["demo", "solo"]}}
         p = {"repository": "/fixture.git", "branch": "main", "registry": address,
-             "images": [{"name": "demo", "dockerfile": "Dockerfile", "context": "."}]}
+             "images": [{"name": "demo", "dockerfile": "Dockerfile", "context": "."},
+                        {"name": "worker", "dockerfile":"worker/Dockerfile", "context":"worker"}]}
         (tmp / "config/config.json").write_text(json.dumps(cfg))
-        (tmp / "config/projects.json").write_text(json.dumps({"demo": p, "other": p}))
+        (tmp / "config/projects.json").write_text(json.dumps({"demo": p, "other": p,
+                                                            "solo": dict(p, images=p["images"][:1])}))
         # Use loopback from both the Docker daemon and the controller for this test.
         (tmp / "smoke.yaml").write_text(f"""services:
   controller:
@@ -89,20 +103,34 @@ def main(tmp):
                 time.sleep(0.1)
         payload = {"ref": "HEAD", "version": "1.0.0"}
         assert request(url, payload=payload)[0] == 401
-        assert request(url, token, payload)[0] == 400
-        payload["confirm"] = False
         assert request(url.replace("/demo/", "/other/"), token, payload)[0] == 401
+        base = url.split("/projects/")[0]
+        assert request(base + "/projects", token) == (200, ["demo", "solo"])
+        assert request(url + "/latest", token)[0] == 404
+        code, discarded = request(url, token, dict(payload, version="0.9.0"))
+        assert code == 201, (code, discarded)
+        discarded_url = url + "/" + discarded["id"]
+        assert request(discarded_url + "/cancel", token, {})[1]["status"] == "cancelled"
+        assert request(discarded_url + "/confirm", token, {})[0] == 409
         code, job = request(url, token, payload)
-        assert code == 202 and job["commit"] == commit, (code, job)
+        assert code == 201 and job["status"] == "pending_confirmation" and job["commit"] == commit
+        assert len(job["images"]) == 2
+        assert not run("git", "--git-dir", str(tmp / "remote.git"), "tag", "--list")
         assert request(url, token, payload)[0] == 409
         status_url = url + "/" + job["id"]
-        for _ in range(240):
-            _, job = request(status_url, token)
-            if job["status"] in ("completed", "failed", "interrupted"):
-                break
-            time.sleep(0.5)
+        # Break the second build on main after preparation. Confirmation must still use the old commit.
+        (source / "worker/Dockerfile").write_text("INVALID_INSTRUCTION\n")
+        run("git", "-C", str(source), "-c", "user.name=Smoke", "-c", "user.email=test@example.invalid",
+            "commit", "-qam", "Advance branch")
+        run("git", "-C", str(source), "push", str(tmp / "remote.git"), "main")
+        assert request(status_url + "/confirm", token, {})[0] == 202
+        job = wait_for_job(status_url, token)
         assert job["status"] == "completed", job
-        assert re.fullmatch("sha256:[a-f0-9]{64}", job["digest"])
+        for img in job["images"]:
+            assert re.fullmatch("sha256:[a-f0-9]{64}", img["digest"])
+            assert img["build_ms"] >= 0 and img["publish_ms"] >= 0
+        assert request(url + "/latest", token)[1]["id"] == job["id"]
+        assert request(url, token)[1][0]["id"] == job["id"]
         manifest_request = Request(f"http://{address}/v2/demo/manifests/1.0.0",
                                    headers={"Accept": ", ".join([
                                        "application/vnd.oci.image.index.v1+json",
@@ -111,13 +139,36 @@ def main(tmp):
                                        "application/vnd.docker.distribution.manifest.v2+json"])})
         auth = base64.b64encode(b"tester:smoke-password").decode()
         manifest_request.add_header("Authorization", "Basic " + auth)
-        with urlopen(manifest_request, timeout=5) as manifest:
-            assert manifest.headers["Docker-Content-Digest"] == job["digest"]
+        for img in job["images"]:
+            repo = img["destination"].split("/")[-1].split(":")[0]
+            manifest_request.full_url = f"http://{address}/v2/{repo}/manifests/1.0.0"
+            with urlopen(manifest_request, timeout=5) as manifest:
+                assert manifest.headers["Docker-Content-Digest"] == img["digest"]
+        code, broken = request(url, token, dict(payload, version="1.0.1", confirm=False))
+        assert code == 202
+        assert wait_for_job(url + "/" + broken["id"], token)["status"] == "failed"
+        for repo in ["demo","worker"]:
+            manifest_request.full_url = f"http://{address}/v2/{repo}/manifests/1.0.1"
+            try:
+                urlopen(manifest_request, timeout=5).close()
+                raise AssertionError("published image despite build failure")
+            except HTTPError as exc:
+                assert exc.code == 404
+        assert not run("git", "--git-dir", str(tmp / "remote.git"), "tag", "--list", "v1.0.1")
         assert run("git", "--git-dir", str(tmp / "remote.git"), "rev-parse", "v1.0.0") == commit
+        # Existing single-image clients still receive the original top-level fields.
+        solo_url = url.replace("/demo/", "/solo/")
+        code, single = request(solo_url, token, dict(payload, ref=commit, version="1.2.0", confirm=False))
+        assert code == 202, (code, single)
+        single = wait_for_job(solo_url + "/" + single["id"], token)
+        assert single["status"] == "completed", single
+        assert single["image"] == single["images"][0]["destination"]
+        assert single["digest"] == single["images"][0]["digest"]
+        assert request(url, token, dict(payload, version="1.2.0"))[0] == 409
         cid = run("docker", "create", image)
         try:
             run("docker", "cp", cid + ":/src", str(tmp / "contents"))
-            assert sorted(p.name for p in (tmp / "contents").iterdir()) == ["Dockerfile", "marker"]
+            assert sorted(p.name for p in (tmp / "contents").iterdir()) == ["Dockerfile", "marker", "worker"]
         finally:
             run("docker", "rm", cid)
         run(*compose, "restart", "controller", env=env)
@@ -129,12 +180,14 @@ def main(tmp):
                 time.sleep(0.1)
         else:
             raise AssertionError("controller did not restart")
-        print("Single-image release, registry digest, Git tag, build context, auth and restart verified.")
+        print("Confirmed pinned release, cancellation, project queries, both digests, build failure and restart verified.")
     finally:
         if (tmp / "smoke.yaml").exists():
             subprocess.run([*compose, "down", "-v"], env=env, check=True)
         run("docker", "rm", "-f", registry)
-        for tag in [image, name + "-controller"]:
+        for tag in [image, image and image.replace("/demo:", "/worker:"),
+                    image and image.replace(":1.0.0", ":1.0.1"),
+                    image and image.replace(":1.0.0", ":1.2.0"), name + "-controller"]:
             if tag:
                 subprocess.run(["docker", "image", "rm", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -21,13 +22,26 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+type releaseImage struct {
+	Destination   string `json:"destination"`
+	Dockerfile    string `json:"dockerfile"`
+	Context       string `json:"context"`
+	Digest        string `json:"digest,omitempty"`
+	BuildMillis   *int64 `json:"build_ms,omitempty"`
+	PublishMillis *int64 `json:"publish_ms,omitempty"`
+}
+
 type release struct {
+	Images []releaseImage `json:"images,omitempty"`
+	Ref    string         `json:"ref,omitempty"`
+	Branch string         `json:"branch,omitempty"`
+
 	ID       string     `json:"id"`
 	Project  string     `json:"project"`
 	Commit   string     `json:"commit"`
 	Version  string     `json:"version"`
 	Tag      string     `json:"tag"`
-	Image    string     `json:"image"`
+	Image    string     `json:"image,omitempty"`
 	Status   string     `json:"status"`
 	Digest   string     `json:"digest,omitempty"`
 	Error    string     `json:"error,omitempty"`
@@ -37,29 +51,26 @@ type release struct {
 }
 
 type service struct {
-	registry registryCredentials
-	db       *sql.DB
-	projects map[string]project
-	scopes   map[[32]byte][]string
-	wake     chan struct{}
+	buildConcurrency int
+	registry         registryCredentials
+	db               *sql.DB
+	projects         map[string]project
+	scopes           map[[32]byte][]string
+	wake             chan struct{}
 }
 
-func (s *service) authorized(r *http.Request, id string) bool {
+func (s *service) allowedProjects(r *http.Request) []string {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || token == "" {
-		return false
+		return nil
 	}
 	key := sha256.Sum256([]byte(token))
 	for hash, projects := range s.scopes {
 		if subtle.ConstantTimeCompare(hash[:], key[:]) == 1 {
-			for _, p := range projects {
-				if p == id {
-					return true
-				}
-			}
+			return projects
 		}
 	}
-	return false
+	return nil
 }
 
 func respond(w http.ResponseWriter, status int, value any) {
@@ -79,7 +90,8 @@ var versionTag = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.-]*$`)
 func (s *service) requireToken(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("project")
-		if !s.authorized(r, id) {
+		allowed := s.allowedProjects(r)
+		if len(allowed) == 0 || (id != "" && !slices.Contains(allowed, id)) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "authorized project token required", 401)
 			return
@@ -115,8 +127,8 @@ func (s *service) prepare(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid release request", 400)
 		return
 	}
-	if req.Confirm == nil || *req.Confirm || !validVersion(req.Version) || (req.Ref != "HEAD" && !sha.MatchString(req.Ref)) {
-		http.Error(w, "expected ref (HEAD or full commit), Docker-compatible semantic version and confirm=false", 400)
+	if !validVersion(req.Version) || (req.Ref != "HEAD" && !sha.MatchString(req.Ref)) {
+		http.Error(w, "expected ref (HEAD or full commit), Docker-compatible semantic version", 400)
 		return
 	}
 	p := s.projects[id]
@@ -129,11 +141,44 @@ func (s *service) prepare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		commit = fields[0]
+	} else {
+		// An explicit SHA may name an unavailable object or a tag object rather than a commit.
+		dir, err := os.MkdirTemp("", "verify-commit-*")
+		if err != nil {
+			http.Error(w, "could not allocate workspace", 503)
+			return
+		}
+		defer os.RemoveAll(dir)
+		if err := fetchCommit(dir, p.Repository, commit); err != nil {
+			http.Error(w, err.Error(), 422)
+			return
+		}
 	}
-	job := release{ID: uuid.NewString(), Project: id, Commit: commit, Version: req.Version, Tag: "v" + req.Version, Image: p.Registry + "/" + p.Images[0].Name + ":" + req.Version, Created: time.Now().UTC(), Status: "queued"}
+	job := release{ID: uuid.NewString(), Project: id, Commit: commit, Ref: req.Ref, Branch: p.Branch, Version: req.Version, Tag: "v" + req.Version, Created: time.Now().UTC(), Status: "pending_confirmation"}
+	job.planImages(p)
+	if req.Confirm != nil && !*req.Confirm {
+		job.Status = "queued"
+	}
+	var reserved bool
+	if err := s.db.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM releases WHERE project=? AND version=?)", id, job.Version).Scan(&reserved); err != nil {
+		http.Error(w, "storage unavailable", 503)
+		return
+	}
+	if reserved {
+		http.Error(w, "release version already exists", 409)
+		return
+	}
+	if err := s.checkDestinations(&job, p); err != nil {
+		status := 502
+		if errors.Is(err, errConflict) {
+			status = 409
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
 	data, _ := json.Marshal(job)
 	plan, _ := json.Marshal(p)
-	result, err := s.db.ExecContext(r.Context(), "INSERT INTO releases(id,project,version,result,plan,status) VALUES(?,?,?,?,?,'queued') ON CONFLICT(project,version) DO NOTHING", job.ID, id, req.Version, data, plan)
+	result, err := s.db.ExecContext(r.Context(), "INSERT INTO releases(id,project,version,result,plan,status) VALUES(?,?,?,?,?,?) ON CONFLICT(project,version) DO NOTHING", job.ID, id, req.Version, data, plan, job.Status)
 	if err != nil {
 		http.Error(w, "storage unavailable", 503)
 		return
@@ -143,12 +188,13 @@ func (s *service) prepare(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "release version already exists", 409)
 		return
 	}
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
 	w.Header().Set("Location", fmt.Sprintf("/projects/%s/releases/%s", id, job.ID))
-	respond(w, 202, job)
+	if job.Status == "queued" {
+		s.notifyWorker()
+		respond(w, 202, job)
+		return
+	}
+	respond(w, 201, job)
 }
 
 func (s *service) save(job release) error {
@@ -165,7 +211,10 @@ func (s *service) work() error {
 		var job release
 		var p project
 		var data, plan []byte
-		err := s.db.QueryRow("SELECT result,plan FROM releases WHERE status='queued' ORDER BY rowid LIMIT 1").Scan(&data, &plan)
+		err := s.db.QueryRow(`UPDATE releases SET status='building',
+ result=json_set(CAST(result AS TEXT),'$.status','building','$.started_at',?)
+ WHERE rowid=(SELECT rowid FROM releases WHERE status='queued' ORDER BY rowid LIMIT 1)
+ RETURNING result,plan`, time.Now().UTC().Format(time.RFC3339Nano)).Scan(&data, &plan)
 		if errors.Is(err, sql.ErrNoRows) {
 			<-s.wake
 			continue
@@ -179,11 +228,9 @@ func (s *service) work() error {
 		if err = json.Unmarshal(plan, &p); err != nil {
 			return err
 		}
-		start := time.Now().UTC()
-		job.Started = &start
-		job.Status = "building"
-		if err = s.save(job); err != nil {
-			return err
+		// Jobs queued by the original single-image controller have no image array.
+		if len(job.Images) == 0 {
+			job.planImages(p)
 		}
 		err = s.execute(&job, p)
 		end := time.Now().UTC()
@@ -235,7 +282,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := service{registry: registry, db: db, projects: projects, scopes: map[[32]byte][]string{}, wake: make(chan struct{}, 1)}
+	s := service{buildConcurrency: cfg.BuildConcurrency, registry: registry, db: db, projects: projects, scopes: map[[32]byte][]string{}, wake: make(chan struct{}, 1)}
 	for env, ids := range cfg.Tokens {
 		s.scopes[sha256.Sum256([]byte(os.Getenv(env)))] = ids
 	}
@@ -243,6 +290,11 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /projects/{project}/releases", s.requireToken(s.prepare))
 	mux.HandleFunc("GET /projects/{project}/releases/{id}", s.requireToken(s.get))
+	mux.HandleFunc("GET /projects", s.requireToken(s.listProjects))
+	mux.HandleFunc("GET /projects/{project}/releases", s.requireToken(s.history))
+	mux.HandleFunc("GET /projects/{project}/releases/latest", s.requireToken(s.latest))
+	mux.HandleFunc("POST /projects/{project}/releases/{id}/confirm", s.requireToken(s.confirm))
+	mux.HandleFunc("POST /projects/{project}/releases/{id}/cancel", s.requireToken(s.cancel))
 	srv := http.Server{Addr: cfg.Listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute}
 	log.Fatal(srv.ListenAndServe())
 }
