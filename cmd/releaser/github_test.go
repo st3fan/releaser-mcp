@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 
@@ -23,6 +25,10 @@ func TestGitHubTagAPI(t *testing.T) {
 		{"created", 201, sha, false}, {"wrong commit", 201, "different", true}, {"existing tag", 422, "", true}, {"no permission", 403, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&logs)
+			defer log.SetOutput(previous)
 			var calls []string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls = append(calls, r.Method)
@@ -39,8 +45,9 @@ func TestGitHubTagAPI(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.Ref != "refs/tags/v1.0.0" || payload.SHA != sha {
 						t.Error("incorrect ref or commit")
 					}
+					w.Header().Set("X-GitHub-Request-Id", "test-id")
 					w.WriteHeader(tc.post)
-					fmt.Fprint(w, "{}")
+					fmt.Fprint(w, `{"message":"repository rule rejected fixture"}`)
 				case "GET":
 					if r.URL.Path != "/repos/example/demo/git/ref/tags/v1.0.0" {
 						t.Errorf("verify path %s", r.URL.Path)
@@ -56,9 +63,21 @@ func TestGitHubTagAPI(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = publishGitHubTag(t.Context(), client, "https://github.com/example/demo.git", "v1.0.0", sha)
+			token := githubPAT("fixture")
+			p := project{Repository: "https://github.com/example/demo.git", GitHubPAT: &token}
+			err = p.publishGitHubTag(t.Context(), client, "v1.0.0", sha)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("error %v", err)
+			}
+			if tc.post != 201 {
+				for _, want := range []string{"github tag creation", "test-id", "repository rule rejected", fmt.Sprint(tc.post), "refs/tags/v1.0.0"} {
+					if !strings.Contains(logs.String(), want) {
+						t.Errorf("missing log detail %q", want)
+					}
+				}
+				if strings.Contains(logs.String(), "fixture") {
+					t.Error("credential appeared in log")
+				}
 			}
 			if tc.post != 201 && len(calls) != 1 {
 				t.Fatal("attempted further calls after failed creation")

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -44,42 +43,55 @@ func (p project) checkGitHubPAT() error {
 // Private repositories need the same credential for the Git transport's read
 // operations. Only this child receives it; argv and the remote URL stay clean.
 func (p project) remoteGit(dir string, args ...string) (string, error) {
-	if p.GitHubPAT == nil {
-		return git(dir, args...)
-	}
-	if _, _, err := githubRepository(p.Repository); err != nil {
-		return "", err
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := command(ctx, dir, "git", args...)
-	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + string(*p.GitHubPAT)))
-	cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=http."+p.Repository+".extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+basic, "GIT_CONFIG_KEY_1=http.followRedirects", "GIT_CONFIG_VALUE_1=false")
+	var token, basic string
+	if p.GitHubPAT != nil {
+		if _, _, err := githubRepository(p.Repository); err != nil {
+			return "", err
+		}
+		token = string(*p.GitHubPAT)
+		basic = basicCredential("x-access-token", token)
+		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=http."+p.Repository+".extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+basic, "GIT_CONFIG_KEY_1=http.followRedirects", "GIT_CONFIG_VALUE_1=false")
+	}
 	out, err := cmd.Output()
+	if err != nil {
+		if args[0] == "push" && len(out) > 0 {
+			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+		}
+		logRemoteError("git "+args[0], p.Repository, err, token, basic)
+	}
 	return strings.TrimSpace(string(out)), err
 }
 
-func publishGitHubTag(ctx context.Context, client *github.Client, repository, tag, sha string) error {
-	owner, repo, err := githubRepository(repository)
+func (p project) publishGitHubTag(ctx context.Context, client *github.Client, tag, sha string) error {
+	owner, repo, err := githubRepository(p.Repository)
 	if err != nil {
 		return err
 	}
 	ref := "refs/tags/" + tag
 	_, response, err := client.Git.CreateRef(ctx, owner, repo, github.CreateRef{Ref: ref, SHA: sha})
 	if err != nil {
-		return tagAPIError("creation", response)
+		return p.tagAPIError("creation", ref, response, err)
 	}
 	observed, response, err := client.Git.GetRef(ctx, owner, repo, "tags/"+tag)
 	if err != nil {
-		return tagAPIError("verification", response)
+		return p.tagAPIError("verification", ref, response, err)
 	}
 	if observed.GetRef() != ref || observed.GetObject().GetType() != "commit" || observed.GetObject().GetSHA() != sha {
+		logRemoteError("github tag verification", p.Repository+" "+ref, fmt.Errorf("expected commit %s, observed ref=%q type=%q sha=%q", sha, observed.GetRef(), observed.GetObject().GetType(), observed.GetObject().GetSHA()), string(*p.GitHubPAT))
 		return errors.New("published images but GitHub tag does not match the release commit")
 	}
 	return nil
 }
 
-func tagAPIError(operation string, response *github.Response) error {
+func (p project) tagAPIError(operation, ref string, response *github.Response, cause error) error {
+	target := p.Repository + " " + ref
+	if response != nil {
+		target += fmt.Sprintf(" HTTP %d request_id=%s", response.StatusCode, response.Header.Get("X-GitHub-Request-Id"))
+	}
+	logRemoteError("github tag "+operation, target, cause, string(*p.GitHubPAT))
 	if response != nil {
 		return fmt.Errorf("published images but GitHub tag %s failed (HTTP %d)", operation, response.StatusCode)
 	}

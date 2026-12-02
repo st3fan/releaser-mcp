@@ -242,6 +242,7 @@ func (s *service) work() error {
 		if err != nil {
 			job.Status = "failed"
 			job.Error = err.Error()
+			log.Printf("release failed id=%q project=%q tag=%q commit=%q error=%q", job.ID, job.Project, job.Tag, job.Commit, job.Error)
 		}
 		if err = s.save(job); err != nil {
 			return err
