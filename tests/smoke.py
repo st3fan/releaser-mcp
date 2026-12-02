@@ -200,13 +200,21 @@ def main(tmp):
         assert request(url, token, dict(payload, version="1.2.0"))[0] == 409
         mcp = MCPClient(base + "/mcp")
         names = {tool["name"] for tool in mcp.send("tools/list", {})["tools"]}
-        assert names == {"release." + n for n in ("projects", "get", "list", "latest", "prepare", "cancel")}
+        assert names == {"release." + n for n in ("projects", "get", "list", "latest", "prepare", "confirm", "cancel")}
         assert mcp.tool("projects")["projects"] == ["demo", "other", "solo"]
         plan = mcp.tool("prepare", project="solo", ref=commit, version="1.3.0")
         assert plan["status"] == "pending_confirmation" and plan["commit"] == commit
         assert not run("git", "--git-dir", str(tmp / "remote.git"), "tag", "--list", "v1.3.0")
         assert mcp.tool("get", project="solo", id=plan["id"]) == plan
         assert mcp.tool("cancel", project="solo", id=plan["id"])["status"] == "cancelled"
+        review = mcp.tool("prepare", project="solo", ref=commit, version="1.3.1")
+        approved = mcp.tool("confirm", project="solo", id=review["id"])
+        assert approved["id"] == review["id"] and approved["status"] == "queued"
+        duplicate = mcp.send("tools/call", {"name": "release.confirm",
+                             "arguments": {"project": "solo", "id": review["id"]}})
+        assert duplicate["isError"]
+        confirmed = wait_for_job(solo_url + "/" + review["id"], token)
+        assert confirmed["status"] == "completed" and confirmed["commit"] == review["commit"]
         queued = mcp.tool("prepare", project="solo", ref=commit, version="1.4.0", confirm=False)
         assert queued["status"] == "queued"
         published = wait_for_job(solo_url + "/" + queued["id"], token)
@@ -240,6 +248,7 @@ def main(tmp):
         for tag in [image, image and image.replace("/demo:", "/worker:"),
                     image and image.replace(":1.0.0", ":1.0.1"),
                     image and image.replace(":1.0.0", ":1.2.0"),
+                    image and image.replace(":1.0.0", ":1.3.1"),
                     image and image.replace(":1.0.0", ":1.4.0"), name + "-controller"]:
             if tag:
                 subprocess.run(["docker", "image", "rm", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -44,7 +44,7 @@ func (s *service) mcpHandler(publicHost, bearerToken string) http.Handler {
 		func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			return nil, map[string]any{"projects": slices.Sorted(maps.Keys(s.projects))}, nil
 		})
-	addProjectTool(s, server, &mcp.Tool{Name: "release.prepare", Description: "Prepare a pinned release for review. By default it awaits confirmation via REST. Explicit confirm=false queues a build, registry push and Git tag push."},
+	addProjectTool(s, server, &mcp.Tool{Name: "release.prepare", Description: "Prepare a pinned release for review. By default it awaits explicit approval and release.confirm. Explicit confirm=false queues a build, registry push and Git tag push."},
 		func(ctx context.Context, in prepareInput) (any, error) {
 			return s.prepareRelease(ctx, in.Project, in.prepareArgs)
 		})
@@ -57,6 +57,10 @@ func (s *service) mcpHandler(publicHost, bearerToken string) http.Handler {
 		})
 	addProjectTool(s, server, &mcp.Tool{Name: "release.latest", Description: "Get a project's most recently completed successful release."},
 		func(ctx context.Context, in projectInput) (any, error) { return s.latestRelease(ctx, in.Project) })
+	addProjectTool(s, server, &mcp.Tool{Name: "release.confirm", Description: "After explicit user approval, queue the existing pending release by project and ID. Use the ID of the reviewed plan, or find it with release.list. Executes its pinned commit and publishes its images and Git tag."},
+		func(ctx context.Context, in releaseInput) (any, error) {
+			return s.transition(ctx, in.Project, in.ID, "queued")
+		})
 	addProjectTool(s, server, &mcp.Tool{Name: "release.cancel", Description: "Cancel a pending or queued release using its stored release ID."},
 		func(ctx context.Context, in releaseInput) (any, error) {
 			return s.transition(ctx, in.Project, in.ID, "cancelled")

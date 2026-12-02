@@ -34,7 +34,7 @@ func TestMCPClient(t *testing.T) {
 			t.Fatal(err)
 		}
 		tools, err := session.ListTools(ctx, nil)
-		if err != nil || len(tools.Tools) != 6 {
+		if err != nil || len(tools.Tools) != 7 {
 			t.Fatalf("tools: %v, %v", tools, err)
 		}
 		projects, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "release.projects", Arguments: map[string]any{}})

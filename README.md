@@ -56,7 +56,7 @@ Use the same project-scoped bearer token for all calls. New release records cont
 
 Choose **Streamable HTTP** in your MCP client. Use `http://127.0.0.1:8080/mcp` locally, or append `/mcp` to the HTTPS URL of your Funnel. For Funnel, set `MCP_PUBLIC_HOST` in the controller's local `.env` to the exact public hostname (no scheme or path) and recreate the stack with `./scripts/dev.sh`. This permits the loopback proxy to forward that Host header.
 
-Development defaults to anonymous MCP access. With `MCP_BEARER_TOKEN` empty or unset, omit the Authorization header. All six tools operate on registered projects. If Funnel is enabled, anyone who can reach the public endpoint can queue releases. To require authentication, set `MCP_BEARER_TOKEN` in the controller’s local `.env`, recreate the controller, and send `Authorization: Bearer <MCP_BEARER_TOKEN>` on every MCP request. REST uses its separately configured project-scoped tokens. Connect, discover tools, then try `release.projects` with `{}` to check access.
+Development defaults to anonymous MCP access. With `MCP_BEARER_TOKEN` empty or unset, omit the Authorization header. All seven tools operate on registered projects. If Funnel is enabled, anyone who can reach the public endpoint can queue releases. To require authentication, set `MCP_BEARER_TOKEN` in the controller’s local `.env`, recreate the controller, and send `Authorization: Bearer <MCP_BEARER_TOKEN>` on every MCP request. REST uses its separately configured project-scoped tokens. Connect, discover tools, then try `release.projects` with `{}` to check access.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
@@ -65,9 +65,10 @@ Development defaults to anonymous MCP access. With `MCP_BEARER_TOKEN` empty or u
 | `release.get` | `project`, `id` | Release details and progress |
 | `release.list` | `project` | History in `releases`, newest request first |
 | `release.latest` | `project` | Latest successful release |
+| `release.confirm` | `project`, `id` | Queue the exact pending plan after approval |
 | `release.cancel` | `project`, `id` | Updated release after cancellation |
 
-For example, call `release.prepare` with `{"project":"demo","ref":"HEAD","version":"1.0.0"}` and an unused version. This reserves the version and returns a plan awaiting confirmation. Use the REST confirmation endpoint above to execute the plan, or call `release.cancel` to cancel it. Explicitly setting `confirm` to `false` requests immediate unattended publication.
+For example, call `release.prepare` with `{"project":"demo","ref":"HEAD","version":"1.0.0"}` and an unused version. This reserves the version and returns a plan awaiting confirmation. In the same chat, say “I confirm that release.” The client can call `release.confirm` with the project and the ID already returned by `release.prepare`. Use `release.get` to follow its progress, or `release.cancel` to cancel a pending plan. Explicitly setting `confirm` to `false` requests immediate unattended publication.
 
 ## Test via Tailscale Funnel
 
