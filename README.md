@@ -52,6 +52,23 @@ Confirmation returns HTTP 202. To queue directly, set `"confirm": false` in the 
 
 Use the same project-scoped bearer token for all calls. New release records contain an `images` array. Single-image releases retain the top-level `image` and `digest` fields. Historical records retain their original format. Pending plans survive restarts and queued jobs resume. Interrupted publication requires inspecting the remote registry and Git tag before recovery.
 
+## Connect an MCP client
+
+Choose **Streamable HTTP** in a client that supports custom request headers. Use `http://127.0.0.1:8080/mcp` locally, or append `/mcp` to the HTTPS URL of your Funnel. For Funnel, set `MCP_PUBLIC_HOST` in the controller's local `.env` to the exact public hostname (no scheme or path) and recreate the stack with `./scripts/dev.sh`. This permits the loopback proxy to forward that Host header.
+
+Configure the client to send `Authorization: Bearer <release-api-token>` on every request, using the same project-scoped token as the REST API. Store the token in the client's secret settings. Connect, discover tools, then try `release.projects` with `{}` to check access.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `release.projects` | None | Accessible project IDs in `projects` |
+| `release.prepare` | `project`, `ref`, `version`, optional `confirm` | Stored plan with release ID, pinned commit, destinations and state |
+| `release.get` | `project`, `id` | Release details and progress |
+| `release.list` | `project` | History in `releases`, newest request first |
+| `release.latest` | `project` | Latest successful release |
+| `release.cancel` | `project`, `id` | Updated release after cancellation |
+
+For example, call `release.prepare` with `{"project":"demo","ref":"HEAD","version":"1.0.0"}` and an unused version. This reserves the version and returns a plan awaiting confirmation. Use the REST confirmation endpoint above to execute the plan, or call `release.cancel` to cancel it. Explicitly setting `confirm` to `false` requests immediate unattended publication.
+
 ## Test via Tailscale Funnel
 
 The optional development overlay exposes the controller API over public HTTPS. Enable MagicDNS and HTTPS for the tailnet and permit Funnel on the testing node. Set `TS_AUTHKEY` and `TS_HOSTNAME` in the local `.env`. Only the sidecar receives these variables. Its named volume preserves node identity across restarts. [Tailscale Funnel requirements](https://tailscale.com/docs/features/tailscale-funnel)

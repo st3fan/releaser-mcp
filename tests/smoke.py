@@ -31,6 +31,39 @@ def request(url, token=None, payload=None):
         return exc.code, exc.read().decode()
 
 
+class MCPClient:
+    """Minimal Streamable HTTP client for the running Compose fixture."""
+
+    def __init__(self, endpoint, token):
+        self.endpoint = endpoint
+        self.headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream"}
+        self.next_id = 0
+        init = self.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                        "clientInfo": {"name": "smoke", "version": "1"}})
+        self.headers["MCP-Protocol-Version"] = init["protocolVersion"]
+        self.send("notifications/initialized", {}, notification=True)
+
+    def send(self, method, params, notification=False):
+        message = {"jsonrpc": "2.0", "method": method, "params": params}
+        if not notification:
+            self.next_id += 1
+            message["id"] = self.next_id
+        req = Request(self.endpoint, headers=self.headers, data=json.dumps(message).encode())
+        with urlopen(req, timeout=30) as res:
+            if notification:
+                assert res.status == 202
+                return
+            reply = json.load(res)
+            assert reply["id"] == message["id"] and "result" in reply, reply
+            return reply["result"]
+
+    def tool(self, name, **arguments):
+        result = self.send("tools/call", {"name": "release." + name, "arguments": arguments})
+        assert not result.get("isError"), result
+        return result["structuredContent"]
+
+
 def wait_for_job(url, token):
     for _ in range(240):
         _, job = request(url, token)
@@ -165,6 +198,25 @@ def main(tmp):
         assert single["image"] == single["images"][0]["destination"]
         assert single["digest"] == single["images"][0]["digest"]
         assert request(url, token, dict(payload, version="1.2.0"))[0] == 409
+        mcp = MCPClient(base + "/mcp", token)
+        names = {tool["name"] for tool in mcp.send("tools/list", {})["tools"]}
+        assert names == {"release." + n for n in ("projects", "get", "list", "latest", "prepare", "cancel")}
+        assert mcp.tool("projects")["projects"] == ["demo", "solo"]
+        plan = mcp.tool("prepare", project="solo", ref=commit, version="1.3.0")
+        assert plan["status"] == "pending_confirmation" and plan["commit"] == commit
+        assert not run("git", "--git-dir", str(tmp / "remote.git"), "tag", "--list", "v1.3.0")
+        assert mcp.tool("get", project="solo", id=plan["id"]) == plan
+        assert mcp.tool("cancel", project="solo", id=plan["id"])["status"] == "cancelled"
+        queued = mcp.tool("prepare", project="solo", ref=commit, version="1.4.0", confirm=False)
+        assert queued["status"] == "queued"
+        published = wait_for_job(solo_url + "/" + queued["id"], token)
+        assert published["status"] == "completed", published
+        assert mcp.tool("latest", project="solo") == published
+        assert mcp.tool("list", project="solo")["releases"][0] == published
+        manifest_request.full_url = f"http://{address}/v2/demo/manifests/1.4.0"
+        with urlopen(manifest_request, timeout=5) as manifest:
+            assert manifest.headers["Docker-Content-Digest"] == published["digest"]
+        assert run("git", "--git-dir", str(tmp / "remote.git"), "rev-parse", "v1.4.0") == commit
         cid = run("docker", "create", image)
         try:
             run("docker", "cp", cid + ":/src", str(tmp / "contents"))
@@ -180,14 +232,15 @@ def main(tmp):
                 time.sleep(0.1)
         else:
             raise AssertionError("controller did not restart")
-        print("Confirmed pinned release, cancellation, project queries, both digests, build failure and restart verified.")
+        print("REST and MCP release flows, pinned confirmation, cancellation, project queries, both digests, build failure and restart verified.")
     finally:
         if (tmp / "smoke.yaml").exists():
             subprocess.run([*compose, "down", "-v"], env=env, check=True)
         run("docker", "rm", "-f", registry)
         for tag in [image, image and image.replace("/demo:", "/worker:"),
                     image and image.replace(":1.0.0", ":1.0.1"),
-                    image and image.replace(":1.0.0", ":1.2.0"), name + "-controller"]:
+                    image and image.replace(":1.0.0", ":1.2.0"),
+                    image and image.replace(":1.0.0", ":1.4.0"), name + "-controller"]:
             if tag:
                 subprocess.run(["docker", "image", "rm", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
