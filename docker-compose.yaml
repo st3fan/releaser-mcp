@@ -3,6 +3,9 @@ services:
     build: .
     environment:
       RELEASE_API_TOKEN: ${RELEASE_API_TOKEN:?set RELEASE_API_TOKEN in .env}
+      REGISTRY_URL: ${REGISTRY_URL:-}
+      REGISTRY_USERNAME: ${REGISTRY_USERNAME:-}
+      REGISTRY_PASSWORD: ${REGISTRY_PASSWORD:-}
       HOME: /auth
     volumes:
       - ${RELEASE_CONFIG_DIR:-./local/config}:/config:ro

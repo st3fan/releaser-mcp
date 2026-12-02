@@ -37,6 +37,7 @@ type release struct {
 }
 
 type service struct {
+	registry registryCredentials
 	db       *sql.DB
 	projects map[string]project
 	scopes   map[[32]byte][]string
@@ -207,6 +208,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	registry, err := registryFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
 	// A second controller sharing this database must not claim jobs or mark live work interrupted.
 	lock, err := os.OpenFile(cfg.Database+".lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -230,7 +235,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := service{db: db, projects: projects, scopes: map[[32]byte][]string{}, wake: make(chan struct{}, 1)}
+	s := service{registry: registry, db: db, projects: projects, scopes: map[[32]byte][]string{}, wake: make(chan struct{}, 1)}
 	for env, ids := range cfg.Tokens {
 		s.scopes[sha256.Sum256([]byte(os.Getenv(env)))] = ids
 	}

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
@@ -34,10 +33,10 @@ func git(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-func registryDigest(ref name.Tag) (string, error) {
+func (c registryCredentials) registryDigest(ref name.Tag) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	desc, err := remote.Head(ref, remote.WithContext(ctx), remote.WithAuthFromKeychain(authn.DefaultKeychain))
+	desc, err := remote.Head(ref, remote.WithContext(ctx), remote.WithAuthFromKeychain(c))
 	var response *transport.Error
 	if errors.As(err, &response) && response.StatusCode == http.StatusNotFound {
 		return "", nil
@@ -75,7 +74,7 @@ func (s *service) execute(job *release, p project) error {
 	if err != nil {
 		return errors.New("invalid image reference")
 	}
-	digest, err := registryDigest(ref)
+	digest, err := s.registry.registryDigest(ref)
 	if err != nil {
 		return err
 	}
@@ -94,7 +93,7 @@ func (s *service) execute(job *release, p project) error {
 	if err = s.save(*job); err != nil {
 		return errors.New("could not persist build outcome")
 	}
-	digest, err = registryDigest(ref)
+	digest, err = s.registry.registryDigest(ref)
 	if err != nil {
 		return err
 	}
@@ -103,7 +102,11 @@ func (s *service) execute(job *release, p project) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
-	push := command(ctx, dir, "docker", "push", job.Image)
+	args, err := s.registry.pushConfig(dir, ref)
+	if err != nil {
+		return errors.New("could not configure registry authentication")
+	}
+	push := command(ctx, dir, "docker", append(args, "push", job.Image)...)
 	// Keep only the digest line. Progress and CLI diagnostics can contain local details.
 	output, err := push.StdoutPipe()
 	if err != nil {
@@ -120,7 +123,7 @@ func (s *service) execute(job *release, p project) error {
 	if err = s.save(*job); err != nil {
 		return errors.New("could not persist image digest")
 	}
-	observed, err := registryDigest(ref)
+	observed, err := s.registry.registryDigest(ref)
 	if err != nil || observed != digest {
 		return errors.New("published digest could not be verified")
 	}

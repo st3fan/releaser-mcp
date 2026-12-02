@@ -1,4 +1,5 @@
 """Run the single-image release on a Linux host with Git, Docker and Compose."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -33,7 +34,12 @@ def request(url, token=None, payload=None):
 def main(tmp):
     name = "release-smoke-" + secrets.token_hex(5)
     token = secrets.token_hex(32)
-    registry = run("docker", "run", "-d", "--rm", "-p", "127.0.0.1::5000", "registry:2")
+    # This bcrypt fixture is valid only for the disposable local registry.
+    (tmp / "htpasswd").write_text("tester:$2b$05$abcdefghijklmnopqrstuu7OjSC5efHIaOgfhQbNBVvZI8gWKbS7y\n")
+    registry = run("docker", "run", "-d", "--rm", "-p", "127.0.0.1::5000",
+                   "-v", f"{tmp}/htpasswd:/auth/htpasswd:ro",
+                   "-e", "REGISTRY_AUTH=htpasswd", "-e", "REGISTRY_AUTH_HTPASSWD_REALM=smoke",
+                   "-e", "REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd", "registry:2")
     compose = ["docker", "compose", "--env-file", "/dev/null", "-p", name,
                "-f", str(ROOT / "docker-compose.yaml"), "-f", str(tmp / "smoke.yaml")]
     image = None
@@ -41,6 +47,7 @@ def main(tmp):
                RELEASE_AUTH_DIR=str(tmp / "auth"), RELEASE_DOCKER_SOCKET="/var/run/docker.sock")
     try:
         address = run("docker", "port", registry, "5000/tcp")
+        env.update(REGISTRY_URL=address, REGISTRY_USERNAME="tester", REGISTRY_PASSWORD="smoke-password")
         image = address + "/demo:1.0.0"
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -102,6 +109,8 @@ def main(tmp):
                                        "application/vnd.oci.image.manifest.v1+json",
                                        "application/vnd.docker.distribution.manifest.list.v2+json",
                                        "application/vnd.docker.distribution.manifest.v2+json"])})
+        auth = base64.b64encode(b"tester:smoke-password").decode()
+        manifest_request.add_header("Authorization", "Basic " + auth)
         with urlopen(manifest_request, timeout=5) as manifest:
             assert manifest.headers["Docker-Content-Digest"] == job["digest"]
         assert run("git", "--git-dir", str(tmp / "remote.git"), "rev-parse", "v1.0.0") == commit
