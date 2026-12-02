@@ -5,8 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"golang.org/x/sync/errgroup"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +19,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	"github.com/google/go-github/v93/github"
+	"golang.org/x/sync/errgroup"
 )
 
 func command(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
@@ -44,6 +46,7 @@ func (c registryCredentials) registryDigest(ref name.Tag) (string, error) {
 		return "", nil
 	}
 	if err != nil {
+		c.logError("registry manifest HEAD", ref, err)
 		return "", errors.New("registry lookup failed")
 	}
 	return desc.Digest.String(), nil
@@ -57,7 +60,10 @@ func (s *service) execute(job *release, p project) error {
 		return errors.New("could not allocate workspace")
 	}
 	defer os.RemoveAll(dir)
-	if err := fetchCommit(dir, p.Repository, job.Commit); err != nil {
+	if err := p.checkGitHubPAT(); err != nil {
+		return err
+	}
+	if err := p.fetchCommit(dir, job.Commit); err != nil {
 		return err
 	}
 	tagRef := "refs/tags/" + job.Tag
@@ -93,6 +99,7 @@ func (s *service) execute(job *release, p project) error {
 	for i := range job.Images {
 		img := &job.Images[i]
 		start := time.Now()
+		log.Printf("release publishing image id=%q image=%q", job.ID, img.Destination)
 		digest, err := s.publishImage(dir, img.Destination)
 		elapsed := time.Since(start).Milliseconds()
 		img.PublishMillis = &elapsed
@@ -107,22 +114,36 @@ func (s *service) execute(job *release, p project) error {
 			return fmt.Errorf("%s: %w", img.Destination, err)
 		}
 	}
-	if _, err = git(dir, "push", "--porcelain", p.Repository, tagRef+":"+tagRef); err != nil {
+	if p.GitHubPAT != nil {
+		log.Printf("release publishing tag id=%q tag=%q via=github-api", job.ID, job.Tag)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		client, err := github.NewClient(github.WithAuthToken(string(*p.GitHubPAT)))
+		if err != nil {
+			return errors.New("could not initialize GitHub client")
+		}
+		return p.publishGitHubTag(ctx, client, job.Tag, job.Commit)
+	}
+	log.Printf("release publishing tag id=%q tag=%q via=git-push", job.ID, job.Tag)
+	if _, err = p.remoteGit(dir, "push", "--porcelain", p.Repository, tagRef+":"+tagRef); err != nil {
 		return errors.New("image published but Git tag push failed")
 	}
-	out, err := git(dir, "ls-remote", "--refs", p.Repository, tagRef)
+	out, err := p.remoteGit(dir, "ls-remote", "--refs", p.Repository, tagRef)
 	fields := strings.Fields(out)
 	if err != nil || len(fields) != 2 || fields[0] != job.Commit {
+		if err == nil {
+			logRemoteError("git tag verification", p.Repository, fmt.Errorf("expected %s at %s, observed %q", job.Commit, tagRef, out))
+		}
 		return errors.New("remote Git tag could not be verified")
 	}
 	return nil
 }
 
-func fetchCommit(dir, repository, commit string) error {
+func (p project) fetchCommit(dir, commit string) error {
 	if _, err := git(dir, "init", "--bare", "--quiet"); err != nil {
 		return errors.New("could not initialize workspace")
 	}
-	if _, err := git(dir, "fetch", "--quiet", "--no-tags", "--depth=1", repository, commit); err != nil {
+	if _, err := p.remoteGit(dir, "fetch", "--quiet", "--no-tags", "--depth=1", p.Repository, commit); err != nil {
 		return errors.New("could not fetch commit")
 	}
 	fetched, err := git(dir, "rev-parse", "FETCH_HEAD^{commit}")
@@ -135,11 +156,12 @@ func fetchCommit(dir, repository, commit string) error {
 var errConflict = errors.New("release conflict")
 
 func (s *service) checkDestinations(job *release, p project) error {
-	out, err := git("", "ls-remote", "--refs", p.Repository, "refs/tags/"+job.Tag)
+	out, err := p.remoteGit("", "ls-remote", "--refs", p.Repository, "refs/tags/"+job.Tag)
 	if err != nil {
 		return errors.New("could not check Git tag")
 	}
 	if out != "" {
+		logRemoteError("git tag availability", p.Repository, fmt.Errorf("tag %s already exists", job.Tag))
 		return fmt.Errorf("%w: Git tag already exists", errConflict)
 	}
 	for _, image := range job.Images {
@@ -160,6 +182,7 @@ func (s *service) availableImage(destination string) (name.Tag, error) {
 		return ref, err
 	}
 	if digest != "" {
+		s.registry.logError("registry tag availability", ref, fmt.Errorf("tag already exists at digest %s", digest))
 		return ref, fmt.Errorf("%w: %s already exists", errConflict, destination)
 	}
 	return ref, nil
@@ -174,23 +197,40 @@ func (s *service) publishImage(dir, destination string) (string, error) {
 	defer cancel()
 	args, err := s.registry.pushConfig(dir, ref)
 	if err != nil {
+		s.registry.logError("registry configure push", ref, err)
 		return "", errors.New("could not configure registry authentication")
 	}
 	push := command(ctx, dir, "docker", append(args, "push", destination)...)
-	// Keep only the digest line. Progress and CLI diagnostics can contain local details.
+	var stderr stderrTail
+	push.Stderr = &stderr
 	output, err := push.StdoutPipe()
 	if err != nil {
+		s.registry.logError("docker push", ref, err)
 		return "", errors.New("could not read publication output")
 	}
 	if err = push.Start(); err != nil {
+		s.registry.logError("docker push", ref, err)
 		return "", errors.New("could not start image push")
 	}
-	digest, readErr := readPushDigest(output)
+	var stdout stderrTail
+	digest, readErr := readPushDigest(io.TeeReader(output, &stdout))
 	if err = push.Wait(); err != nil || readErr != nil || digest == "" {
+		cause := errors.Join(err, readErr)
+		if cause == nil {
+			cause = errors.New("missing digest in push output")
+		}
+		detail := strings.TrimSpace(string(stderr))
+		if detail == "" {
+			detail = strings.TrimSpace(string(stdout))
+		}
+		s.registry.logError("docker push", ref, fmt.Errorf("%w: %s", cause, detail))
 		return "", errors.New("image push failed or returned no digest; inspect registry")
 	}
 	observed, err := s.registry.registryDigest(ref)
 	if err != nil || observed != digest {
+		if err == nil {
+			s.registry.logError("registry verify digest", ref, fmt.Errorf("expected %s, observed %q", digest, observed))
+		}
 		return digest, errors.New("published digest could not be verified")
 	}
 	return digest, nil

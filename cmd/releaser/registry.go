@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -58,7 +57,7 @@ func (c registryCredentials) pushConfig(dir string, ref name.Tag) ([]string, err
 	if key == name.DefaultRegistry {
 		key = authn.DefaultAuthKey
 	}
-	auth := base64.StdEncoding.EncodeToString([]byte(c.username + ":" + c.password))
+	auth := basicCredential(c.username, c.password)
 	data, err := json.Marshal(map[string]any{"auths": map[string]any{key: map[string]string{"auth": auth}}})
 	if err != nil {
 		return nil, err
@@ -71,4 +70,8 @@ func (c registryCredentials) pushConfig(dir string, ref name.Tag) ([]string, err
 		return nil, err
 	}
 	return []string{"--config", privateDir}, nil
+}
+
+func (c registryCredentials) logError(operation string, ref name.Tag, err error) {
+	logRemoteError(operation, ref.Name(), err, c.password, basicCredential(c.username, c.password))
 }

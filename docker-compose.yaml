@@ -6,6 +6,8 @@ services:
       REGISTRY_URL: ${REGISTRY_URL:-}
       REGISTRY_USERNAME: ${REGISTRY_USERNAME:-}
       REGISTRY_PASSWORD: ${REGISTRY_PASSWORD:-}
+      MCP_BEARER_TOKEN: ${MCP_BEARER_TOKEN:-}
+      MCP_PUBLIC_HOST: ${MCP_PUBLIC_HOST:-}
       HOME: /auth
     volumes:
       - ${RELEASE_CONFIG_DIR:-./local/config}:/config:ro
